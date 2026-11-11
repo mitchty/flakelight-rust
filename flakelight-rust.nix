@@ -321,9 +321,16 @@ in
     # They aren't *RUN* here, that happens in `apps.NAME-bench` outside of the
     # nix build sandbox. So they are run closer to what you'd get if you ran
     # cargo bench directly.
+    #
+    # Each entry gives:
+    # - `checks.NAME-bench-compile`: compile only, deps cached per benchmark.
+    # - `apps.NAME-bench`: run + record a json results file.
+    # - `apps.NAME-bench-compare` / `apps.NAME-bench-check`: compare recorded
+    #   runs (check exits 1 on a regression).
+    # - `apps.NAME-profile`: samply/flamegraph a bench executable.
     benchmarks = mkOption {
       default = { };
-      description = "Criterion`cargo bench` benchmark derivations, `checks.NAME-bench-compile` and `apps.NAME-bench` pairs.";
+      description = "Criterion`cargo bench` benchmark derivations, `checks.NAME-bench-compile` and `apps.NAME-bench` pairs, plus compare/check/profile apps.";
       type = lib.types.attrsOf (
         lib.types.submodule (
           { name, ... }:
@@ -334,10 +341,40 @@ in
                 default = "-p ${name}";
                 description = "Extra args to pass into cargo for the derivations cargo invocation.";
               };
+
+              regressionThreshold = mkOption {
+                type = lib.types.numbers.positive;
+                default = 5;
+                description = ''
+                  Percent a benchmark must get slower before `NAME-bench-check`
+                  calls it a regression. The confidence intervals of the two
+                  runs also must not overlap so noisy benchmarks don't trip it.
+                '';
+              };
+
+              resultsDir = mkOption {
+                type = lib.types.str;
+                default = "bench-results";
+                description = ''
+                  Where `NAME-bench` records json results, relative to the cargo
+                  workspace root (or absolute). Layout is `resultsDir/NAME/MACHINE/*.json`
+                  so a ci job can commit them. Machine defaults to
+                  os-arch-hostname, override with BENCH_MACHINE.
+                '';
+              };
             };
           }
         )
       );
+    };
+
+    # The `flakelight-rust-bench` package the `benchmarks.NAME` apps exec. The
+    # flake of this repo defaults it to its own release build of tools/bench so
+    # you only set this to swap in a different build of it.
+    benchTool = mkOption {
+      type = lib.types.nullOr (lib.types.functionTo lib.types.package);
+      default = null;
+      description = "Function of `pkgs` returning the `flakelight-rust-bench` package used by the benchmark apps.";
     };
 
     # Workspace level inputs and env setup for things like the doc/clippy type
@@ -566,17 +603,34 @@ in
         // (
           # Map every bench derivation into a package derivation and apps
           # derivation for running outside of the nix sandbox. Note, the package
-          # derivation doesn't run things intentionally. `cargo bench` uses the
-          # bench profile so that shared dev deps are rebuilt, that's accepted
-          # for today. TODO: I do need to think this through, would like to
-          # share benchmarking in my own downstream derivations.
+          # derivation doesn't run things intentionally.
+          #
+          # `cargo bench` uses the bench profile (inherits release) so the
+          # dev profile `cargoArtifacts` above can never be reused, every dep
+          # would be recompiled on each source change. So each benchmark gets
+          # its own bench profile deps derivation built from the dummy source
+          # with the exact same cargo args, that way `-p` feature unification
+          # matches and the artifacts are actually reused.
           lib.mapAttrs' (
             name: bench:
+            let
+              benchArtifacts = craneLib.buildDepsOnly (
+                commonArgs
+                // {
+                  pname = "${config.pname}-bench-${name}";
+                  env = commonArgs.env // {
+                    CARGO_PROFILE = "bench";
+                  };
+                  buildPhaseCargoCommand = "cargo bench ${bench.cargoExtraArgs} --no-run --locked";
+                  doCheck = false;
+                }
+              );
+            in
             lib.nameValuePair "${name}-bench-compile" (
               craneLib.mkCargoDerivation (
                 commonArgs
                 // {
-                  inherit cargoArtifacts;
+                  cargoArtifacts = benchArtifacts;
                   pnameSuffix = "-bench-compile-${name}";
                   buildPhaseCargoCommand = "";
                   checkPhaseCargoCommand = "cargo bench ${bench.cargoExtraArgs} --no-run";
@@ -1077,6 +1131,13 @@ in
             cargo-deny
             cargo-bloat
             cargo-criterion
+            # Profiling/benchmarking: samply and flamegraph are what the
+            # `NAME-profile` apps use, hyperfine is for timing whole binaries
+            # which criterion is bad at, show-asm for "did that inline".
+            samply
+            cargo-flamegraph
+            hyperfine
+            cargo-show-asm
             # For `jeprof` call graphs using jemalloc-pprof-style profiling dumps
             ghostscript
           ];
@@ -1092,31 +1153,95 @@ in
           };
       };
 
-      # Foreach NAME-bench nix app we map to benchmarks.NAME derivations. The
-      # benchmark targets bascially "just build", the app runs it
-      # TODO: Future me, alongside size recording I should add in benchmark
-      # recording too saved as json or whatever.
+      # Foreach benchmarks.NAME we map to a set of apps. The checks only "just
+      # build" the benchmarks, the apps run them outside of the sandbox. All
+      # of them exec the flakelight-rust-bench tool (tools/bench in this repo,
+      # see `benchTool`) with a json config generated from the options.
+      #
+      # Everything after `nix run .#APP --` goes to the tool, after the
+      # subcommand. For `NAME-bench` and `NAME-profile` args for criterion or
+      # the bench executable go after a second `--`.
+      #
+      # TODO: size recording, ci to commit the results, see the readme.
       apps =
-        (lib.mapAttrs' (
-          name: bench:
-          lib.nameValuePair "${name}-bench" (
-            { pkgs, ... }:
+        let
+          benchApp =
+            pkgs: name: bench:
+            {
+              suffix,
+              subcommand,
+              extraInputs ? (_: [ ]),
+            }:
+            let
+              appName = "${name}-${suffix}";
+              tool =
+                if config.benchTool == null then
+                  throw "flakelight-rust: `benchTool` is not set, the benchmark apps have nothing to run. Import flakelight-rust's `flakelightModules.default` or set `benchTool` yourself."
+                else
+                  config.benchTool pkgs;
+              benchConfig = pkgs.writeText "${appName}-config.json" (
+                builtins.toJSON {
+                  inherit name;
+                  cargo_args = bench.cargoExtraArgs;
+                  regression_threshold = bench.regressionThreshold;
+                  results_dir = bench.resultsDir;
+                }
+              );
+            in
             {
               type = "app";
               program = "${
                 pkgs.writeShellApplication {
-                  name = "${name}-bench";
+                  name = appName;
+                  # What the tool shells out to: cargo and rustc for the
+                  # toolchain, cargo-criterion to run, git for revisions,
+                  # uname from coreutils for the machine info.
                   runtimeInputs = [
                     pkgs.rustToolchain
                     pkgs.cargo-criterion
-                  ];
+                    pkgs.git
+                    pkgs.coreutils
+                  ]
+                  ++ extraInputs pkgs;
                   text = ''
-                    exec cargo criterion ${bench.cargoExtraArgs} "$@"
+                    exec ${lib.getExe' tool "flakelight-rust-bench"} ${subcommand} --config ${benchConfig} "$@"
                   '';
                 }
-              }/bin/${name}-bench";
+              }/bin/${appName}";
+            };
+        in
+        (lib.concatMapAttrs (
+          name: bench:
+          lib.mapAttrs'
+            (
+              suffix: spec:
+              lib.nameValuePair "${name}-${suffix}" (
+                { pkgs, ... }: benchApp pkgs name bench (spec // { inherit suffix; })
+              )
+            )
+            {
+              # Runs the benchmarks and records a results json file.
+              bench = {
+                subcommand = "run";
+              };
+              # Compare two recorded runs, previous vs latest by default or
+              # `-- --rev REV` to benchmark REV and compare against that.
+              bench-compare = {
+                subcommand = "compare";
+              };
+              # Same as compare but exit 1 on regressions, for ci/pre-push.
+              bench-check = {
+                subcommand = "check";
+              };
+              # samply (or `-- --flamegraph`) on the bench executable.
+              profile = {
+                subcommand = "profile";
+                extraInputs = pkgs: [
+                  pkgs.samply
+                  pkgs.cargo-flamegraph
+                ];
+              };
             }
-          )
         ) config.benchmarks)
         // {
           # Here to enable `nix run .#update` to bump both flake inputs and

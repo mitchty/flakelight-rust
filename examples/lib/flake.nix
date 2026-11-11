@@ -44,7 +44,8 @@
         # This can go anywhere but makes the most sense for a lib crate. You
         # likely want to benchmark library functions more than others.
         #
-        # You'd run it via nix run .#libonly-bench
+        # You'd run it via nix run .#libonly-bench which records the results,
+        # then nix run .#libonly-bench-compare (or -check) to compare runs.
         benchmarks.libonly = { };
       }
     );

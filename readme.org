@@ -113,6 +113,34 @@ Suffix named build variant(s) of this binary. The ~default~ variant produces ~pa
 
 See [[file:examples/openssl/readme.org][examples/openssl]] for an example of how one can use OpenSSL with this shenanigans. See [[file:examples/multi-binary/readme.org][examples/multi-binary]] for a trivial example of two binaries sharing a library crate workspace. For a more complect, yes its a valid english word and no I am not apologizing for using it I'm bringing fetch/complect back dammit, example refer to [[file:examples/complect/readme.org][examples/complect]] for an example that braids/weaves/plaits together ~pathDeps~, a Windows cross compile target, a wasm32 target with provided ~wasm-bindgen-cli~, a CUDA derivation variant using a custom ~pkgs~ set, a static linux, a "portable" macos variant, and lastly a cargo-profile variant all at once as a deluge of insanity this whole thing tries to make "simple not easy" like Rich Hickey's talk from ages ago.
 
+*** ~benchmarks.NAME~
+
+Criterion benchmarks. Each entry creates:
+  - ~checks.NAME-bench-compile~
+    Compiles the benchmarks only, they are not run in the sandbox. ~cargo bench~ uses the bench profile (inherits release) so the dev profile deps can't be reused, each entry gets its own bench profile deps derivation built from the dummy source with the same cargo args. Editing your crates doesn't rebuild the deps.
+  - ~apps.NAME-bench~
+    Runs ~cargo criterion~ and records a summary json under ~resultsDir/NAME/MACHINE/<utc>-<rev>[-dirty].json~ with the git rev, cpu, cores, ram, os and rustc version so results from different machines don't get compared by accident. Criterion's live output still goes to stderr and a summary table is printed once the results are recorded.
+  - ~apps.NAME-bench-compare~, ~apps.NAME-bench-check~
+    Compares two recorded runs, ~previous~ and ~latest~ by default, otherwise two paths or clean git revs: ~nix run .#NAME-bench-compare -- a.json main~. ~--rev main~ benchmarks ~main~ in a throwaway worktree (sharing the cargo target dir) if there is no recorded run for it yet and compares your latest run against that. A benchmark is a regression when it's slower than ~regressionThreshold~ percent and the confidence intervals don't overlap. ~check~ exits 1 on any regression.
+  - ~apps.NAME-profile~
+    Builds the bench executable with debuginfo in ~<target dir>/profiling~ (so the normal bench cache isn't thrashed) and runs it under ~samply~, or ~cargo-flamegraph~ with ~--flamegraph~ (needs root on macOS). Uses criterion's ~--profile-time~ so only the benchmark runs. Use ~--bench-target~ if the crate has more than one bench target.
+
+All of them exec the ~flakelight-rust-bench~ tool, a crate in this repo under ~tools/bench~ that is built with this very module and is what ~benchTool~ defaults to. Anything after ~nix run .#APP --~ goes to it, args for criterion (a benchmark name filter) or the bench executable go after a second ~--~: ~nix run .#NAME-bench -- --strict -- add~. Run the tool with ~--help~ for everything, a few of the flags:
+  - ~--machine ID~ (~BENCH_MACHINE~): results directory machine name instead of ~os-arch-host~. A ci runner wants a stable name.
+  - ~--strict~ (~BENCH_STRICT=1~): refuse to benchmark if the machine is on battery, has a non ~performance~ cpu governor or is busy. Without it those are warnings. ~--no-preflight~ (~BENCH_NO_PREFLIGHT=1~) skips the checks.
+  - ~--no-record~: run ~cargo criterion~ as is and record nothing.
+  - ~--profile-time SECS~ (~BENCH_PROFILE_TIME~), ~--bench-target NAME~ (~BENCH_TARGET~) for ~profile~.
+
+Options:
+  - ~cargoExtraArgs~
+    Args for every cargo invocation, defaults to ~"-p NAME"~. Split on whitespace, no quoting.
+  - ~regressionThreshold~
+    Percent slower before it's a regression, defaults to ~5~.
+  - ~resultsDir~
+    Where results go, relative to the cargo workspace root, defaults to ~bench-results~. Recording doesn't mark the checkout dirty in the results.
+
+Top level ~benchTool~ is a function of ~pkgs~ returning the ~flakelight-rust-bench~ package, you only set it to swap in a different build of the tool.
+
 ** Flake Example
 
 You can call this flake directly if you have a simple use case where the defaults make sense:
