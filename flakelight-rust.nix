@@ -885,6 +885,12 @@ in
                 buildInputs = resolvedBuildInputs;
                 env = resolvedEnv;
               }
+              // lib.optionalAttrs (binCfg.fileset == null && binCfg.crate != null) {
+                # Newer crane reads the crate description for `meta` from `src`
+                # even when pname/version are set, and `src` is a derivation in
+                # this case so that is an IFD. Point it at the plain source.
+                cargoToml = binCfg.crate + "/Cargo.toml";
+              }
               // lib.optionalAttrs (effectiveTarget != null || variantCfg.portable) {
                 # Cross compiled wasm, static, or portableish stuff can't really
                 # check unit tests so don't even try.
