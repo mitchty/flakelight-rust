@@ -558,10 +558,12 @@ in
           cargoArtifacts = craneLib.buildDepsOnly commonArgs;
         in
         {
+          # Ignore non determinism from nix checks, mostly nextest for `nix build --rebuild`'s
           "${config.pname}-clippy" = craneLib.cargoClippy (
             commonArgs
             // {
               inherit cargoArtifacts;
+              doInstallCargoArtifacts = false;
               cargoClippyExtraArgs = "--all-targets -- --deny warnings";
             }
           );
@@ -570,6 +572,7 @@ in
             commonArgs
             // {
               inherit cargoArtifacts;
+              doInstallCargoArtifacts = false;
               env = commonArgs.env // {
                 RUSTDOCFLAGS = "--deny warnings";
               };
@@ -580,6 +583,7 @@ in
             commonArgs
             // {
               inherit cargoArtifacts;
+              doInstallCargoArtifacts = false;
               partitions = 1;
               partitionType = "count";
             }
