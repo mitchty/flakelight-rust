@@ -1213,7 +1213,19 @@ in
                     pkgs.coreutils
                   ]
                   ++ extraInputs pkgs;
+                  # The benchmarking apps need to run cargo outside of the
+                  # derivation or at least thats the only sane way I can think
+                  # of doing this. So nothing puts libiconv in place for macos
+                  # at least. Without this hack ld fails to link iconv into the
+                  # final binary when cargo tries to build.
+                  #
+                  # So we can set LIBRARY_PATH so that the wrapped cc/ld work
+                  # without stdenv setup hooks you would normally use in a
+                  # derivation.
                   text = ''
+                    ${lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
+                      export LIBRARY_PATH="${lib.makeLibraryPath [ pkgs.libiconv ]}''${LIBRARY_PATH:+:$LIBRARY_PATH}"
+                    ''}
                     exec ${lib.getExe' tool "flakelight-rust-bench"} ${subcommand} --config ${benchConfig} "$@"
                   '';
                 }
