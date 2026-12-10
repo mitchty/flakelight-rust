@@ -54,6 +54,10 @@
             variants.bpfel = {
               target = "bpfel-unknown-none";
 
+              # Set profile to release as the default dev profile lacks ebpf target
+              # needs and fails BPF_PROG_LOAD.
+              cargoProfile = "release";
+
               craneLib =
                 { pkgs, system, ... }:
                 (crane.mkLib pkgs).overrideToolchain (_: toolchain system);

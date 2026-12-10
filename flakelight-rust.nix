@@ -186,7 +186,9 @@ in
                       cargoProfile = mkOption {
                         type = lib.types.nullOr lib.types.str;
                         default = null;
-                        description = "Cargo profile name to build with, set via `CARGO_PROFILE` env var.";
+                        description = ''
+                          Cargo profile name to build with, set via `CARGO_PROFILE`. When missing defaults to the dev profile.
+                        '';
                       };
 
                       rustflags = mkOption {
@@ -843,6 +845,22 @@ in
                 buildInputs = resolvedBuildInputs;
               };
 
+              # A variant without a set/defined profile will now be the dev
+              # profile, like cargo and like the workspace package and checks
+              # work in non nix lande. `nix build`/`nix run` of a binary is then
+              # the fast(er hopefully) build and release is an explicit variant.
+              # A `CARGO_PROFILE` from the `env` options wins if the variant
+              # hasn't named a profile itself.
+              envProfile =
+                ((binCfg.env resolvedInjected) // (variantCfg.env resolvedInjected)).CARGO_PROFILE or null;
+              effectiveProfile =
+                if variantCfg.cargoProfile != null then
+                  variantCfg.cargoProfile
+                else if envProfile != null then
+                  envProfile
+                else
+                  "dev";
+
               resolvedEnv =
                 lib.optionalAttrs (variantCfg.portable && pkgs.stdenv.hostPlatform.isLinux) {
                   # Ensure no PT_DYNAMIC or PT_INTERP program headers are
@@ -853,19 +871,15 @@ in
                 }
                 // (binCfg.env resolvedInjected)
                 // (variantCfg.env resolvedInjected)
-                // lib.optionalAttrs (variantCfg.cargoProfile != null) { CARGO_PROFILE = variantCfg.cargoProfile; }
+                // {
+                  CARGO_PROFILE = effectiveProfile;
+                }
                 // lib.optionalAttrs (variantCfg.rustflags != null) { RUSTFLAGS = variantCfg.rustflags; };
 
               resolvedExtraCraneArgs =
                 (binCfg.extraCraneArgs resolvedInjected) // (variantCfg.extraCraneArgs resolvedInjected);
 
-              profileDir =
-                if variantCfg.cargoProfile == "dev" then
-                  "debug"
-                else if variantCfg.cargoProfile == null then
-                  "release"
-                else
-                  variantCfg.cargoProfile;
+              profileDir = if effectiveProfile == "dev" then "debug" else effectiveProfile;
 
               baseCommonArgs = {
                 src = mkCrateSrc pkgs craneLib name binCfg;
