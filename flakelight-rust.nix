@@ -244,10 +244,12 @@ in
                       };
 
                       portable = mkOption {
-                        type = lib.types.bool;
+                        type = lib.types.either lib.types.bool (lib.types.functionTo lib.types.bool);
                         default = false;
                         description = ''
                           Only useful if true and when `target == null` aka on a native platform build.
+
+                          Can either be a bool or a function `{ pkgs, lib, system }: bool` evaluated per system with the host `pkgs` attr set, so that a variant can be portable on specific platforms, ex: `portable = { pkgs, ... }: pkgs.stdenv.hostPlatform.isDarwin;` for a release that is static on macOS only. This is mostly to allow for app bundles that have no /nix/store/ links on macos but let the linux derivations build outside of musl libc.
 
                           On Linux setup to build a fully static, not static-pie elf binary `<hostArch>-unknown-linux-musl` targets with `CARGO_BUILD_RUSTFLAGS = "-C target-feature=+crt-static -C link-arg=-static -C relocation-model=static"`.
 
@@ -931,7 +933,7 @@ in
                 '';
 
           mkVariantPackage =
-            name: binCfg: variantName: variantCfg: asApp:
+            name: binCfg: variantName: rawVariantCfg: asApp:
             {
               pkgs,
               craneLib,
@@ -939,6 +941,15 @@ in
               ...
             }:
             let
+              # Uses the host flakes `pkgs` before merging, every use below is simply a bool.
+              variantCfg = rawVariantCfg // {
+                portable =
+                  if lib.isFunction rawVariantCfg.portable then
+                    rawVariantCfg.portable { inherit pkgs lib system; }
+                  else
+                    rawVariantCfg.portable;
+              };
+
               # `portable` only matters for native builds.
               effectiveTarget =
                 if variantCfg.target != null then
