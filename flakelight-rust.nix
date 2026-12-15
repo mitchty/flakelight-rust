@@ -1467,28 +1467,6 @@ in
             }
         ) config.benchmarks)
         // {
-          # Here to enable `nix run .#update` to bump both flake inputs and
-          # this crate's Cargo.lock for the module.
-          update =
-            { pkgs, ... }:
-            {
-              type = "app";
-              program = "${
-                pkgs.writeShellApplication {
-                  name = "update";
-                  runtimeInputs = [
-                    pkgs.cargo
-                    pkgs.cargo-edit
-                  ];
-                  text = ''
-                    ${pkgs.nix}/bin/nix flake update
-                    cargo update --verbose
-                    cargo upgrade --verbose
-                  '';
-                }
-              }/bin/update";
-            };
-
           # Opens the cargo-deny duplicate-dep graphs output in a browser/viewer if
           # any were generated, otherwise says so and no-ops out as a non failure.
           #
@@ -1518,6 +1496,24 @@ in
               }/bin/dotdeps";
             };
         };
+
+      # flakelight-mitchty does the nix flake update, this only does the rust/cargo bits.
+      updateExtra = [
+        (
+          { pkgs, ... }:
+          pkgs.writeShellApplication {
+            name = "update-cargo";
+            runtimeInputs = [
+              pkgs.cargo
+              pkgs.cargo-edit
+            ];
+            text = ''
+              cargo update --verbose
+              cargo upgrade --verbose
+            '';
+          }
+        )
+      ];
     })
   ];
 }
