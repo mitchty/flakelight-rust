@@ -208,11 +208,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1787791264,
-        "narHash": "sha256-McI5qyG6D93sDBrLlmjWk20pYNj20ZrFpDWIzvdlGf4=",
+        "lastModified": 1797376391,
+        "narHash": "sha256-vX/W/LyBDE155RnYQDvfje5J1bjPXLpaR2dgMSJQpG4=",
         "owner": "mitchty",
         "repo": "flakelight-mitchty",
-        "rev": "17ca0262538de81bc7e568a3be149407856e2b18",
+        "rev": "e91d90db1e7e36816bd185603ce994a3530c9a00",
         "type": "github"
       },
       "original": {
