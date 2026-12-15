@@ -108,10 +108,20 @@ Suffix named build variant(s) of this binary. The ~default~ variant produces ~pa
     ~wasm.wasmOptArgs~
     When enabled, pipes the wasm32 binary through ~wasm-bindgen~ and optionally ~wasm-opt~ into a ~wasm/~ output dir.
     ~wasm.bindgenCli~ is simply a function taking ~{ pkgs, lib }~ returning a package derivation, and has no default and *must* be supplied by the caller as its version needs to track whatever the crate's own  ~wasm-bindgen~ dependency needs, so this module deliberately doesn't provide one at all. This is also a you problem but if you're building for webassembly you're probs ok with that.
+  - ~macosApp.enable~, ~macosApp.name~, ~macosApp.executable~, ~macosApp.identifier~, ~macosApp.version~, ~macosApp.minimumSystemVersion~, ~macosApp.icon~, ~macosApp.resources~, ~macosApp.plist~, ~macosApp.sign~
+    When enabled, also outputs a macOS app bundle built from the variants binary, as a package named like the variant with ~-app~ appended (~NAME-app~ for ~default~, ~NAME-VARIANT-app~ otherwise). The variants own package is unchanged. The bundle is at ~$out/Applications/NAME.app~ with a generated ~Info.plist~ and signed with ~rcodesign~, the binary is symlinked into ~$out/bin~ so ~nix run~ works. Like ~portable~ it just applies on top of the variant, so set ~portable = true~ and ~cargoProfile~ on the variant itself. The bundle wraps the variants final package, ie after ~postProcess~. Darwin only, on other systems there is no ~-app~ package so no ~systems~ restriction is needed. Cannot be combined with ~wasm.enable~, intended more to make an easy way to build a .app bundle for macos.
+    ~icon~ can be an ~.icns~ or png file, the image must be a square of a size for icns, e.g. (16, 32, 48, 128, 256, 512, 1024).
+    ~resources~ ends up in ~Contents/Resources~ for non binary crap to include with the binary. Finding this dir at runtime is the apps binaries problem, Finder/open -a launches apps with cwd of ~/~
+    ~plist~ is merged over default ~Info.plist~ keys.
+    Adhoc signing is enough to run locally as Apple aarch64 needs a signature on the binary, a proper Developer ID signing and notarization is a you problem, set ~sign = false~ to do that yourself. Combine with ~portable = true~ to also ensure the binary has no shared library links in /nix/store.
   - ~meta~
     Simply merged on top of ~defaultMeta~ if provided to set any meta attrsets.
 
-See [[file:examples/openssl/readme.org][examples/openssl]] for an example of how one can use OpenSSL with this shenanigans. See [[file:examples/multi-binary/readme.org][examples/multi-binary]] for a trivial example of two binaries sharing a library crate workspace. For a more complect, yes its a valid english word and no I am not apologizing for using it I'm bringing fetch/complect back dammit, example refer to [[file:examples/complect/readme.org][examples/complect]] for an example that braids/weaves/plaits together ~pathDeps~, a Windows cross compile target, a wasm32 target with provided ~wasm-bindgen-cli~, a CUDA derivation variant using a custom ~pkgs~ set, a static linux, a "portable" macos variant, and lastly a cargo-profile variant all at once as a deluge of insanity this whole thing tries to make "simple not easy" like Rich Hickey's talk from ages ago.
+Exmaples of how you can abuse this nonsense in your own flake:
+- [[file:examples/macos-app/readme.org][examples/macos-app]] for an example macOS app bundle that wraps the rust binary that is built.
+- [[file:examples/openssl/readme.org][examples/openssl]] for an example of how one can use OpenSSL with this shenanigans.
+- [[file:examples/multi-binary/readme.org][examples/multi-binary]] for a trivial example of two binaries sharing a library crate style cargo workspace.
+- [[file:examples/complect/readme.org][examples/complect]] for a more complect, yes its a valid English word and no I am not apologizing for using it I'm bringing fetch/complect back dammit. Anyway this is an example that braids/weaves/plaits together ~pathDeps~, a Windows cross compile target binary exe, a wasm32 target with provided ~wasm-bindgen-cli~, a CUDA derivation variant using a custom ~pkgs~ set, a fully static Linux variant binary, a "portable" macos variant binary, and lastly a cargo-profile variant all at once as a deluge of insanity this whole thing tries to make "simple not easy" like Rich Hickey's talk from ages ago.
 
 *** ~benchmarks.NAME~
 
@@ -182,6 +192,7 @@ These are also what CI tests against so that if something breaks I can know in a
 - [[file:examples/openssl/readme.org][examples/openssl]]
 - [[file:examples/lib/readme.org][examples/lib]]
 - [[file:examples/multi-binary/readme.org][examples/multi-binary]]
+- [[file:examples/macos-app/readme.org][examples/macos-app]]
 - [[file:examples/ebpf/readme.org][examples/ebpf]]
 - [[file:examples/complect/readme.org][examples/complect]]
 

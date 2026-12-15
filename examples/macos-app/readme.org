@@ -1,0 +1,21 @@
+* examples/macos-app
+
+Here to just demonstrate a macos .app bundle and how that might work.
+
+#+begin_src sh
+cd examples/macos-app
+nix flake check -L
+# Just build the binary
+nix build .#appdemo-portable
+# The bundle built using that binary
+nix build .#appdemo-portable-app
+open "result/Applications/App Demo.app"
+# Headless output of what the osascript prints as a dialog window
+nix run .#appdemo-portable-app -- --print
+# Should say valid if things worked, at least local
+codesign --verify --deep --strict --verbose=2 "result/Applications/App Demo.app"
+#+end_src
+
+NB:
+- ~icon.png~ is a 512x512 png converted to an icn file at build time.
+- ~resources/~ is copied to ~Contents/Resources~ to simulate what an app would do.

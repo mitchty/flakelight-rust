@@ -305,6 +305,74 @@ in
                         };
                       };
 
+                      macosApp = {
+                        enable = mkOption {
+                          type = lib.types.bool;
+                          default = false;
+                          description = ''
+                            When enabled, bundle a macos .app bundle built from the same variants binary. When enabled creates another derivation with -app appended as the name. The full app bundle ends up in `$out/Applications/NAME.app` with ad-hoc binary signing via `rcodesign`, and the binary is symlinked to `$out/bin` so that `nix run` works the same as the non -app derivation. Only exists on darwin systems, elsewhere this is a nop and no `-app` package is output. Mutually exclusive with `wasm.enable` don't do both in one variant. It never woulda worked anyway.
+                          '';
+                        };
+
+                        name = mkOption {
+                          type = lib.types.nullOr lib.types.str;
+                          default = null;
+                          description = "App bundle name, applies to the app name as `NAME.app` and the `CFBundleName` in the appplist. Defaults to the binary name.";
+                        };
+
+                        executable = mkOption {
+                          type = lib.types.nullOr lib.types.str;
+                          default = null;
+                          description = "Name of the binary in `bin/` that the bundle launches, `CFBundleExecutable`. Defaults to `binaries.NAME`.";
+                        };
+
+                        identifier = mkOption {
+                          type = lib.types.nullOr lib.types.str;
+                          default = null;
+                          description = "`CFBundleIdentifier`, reverse dns style. Defaults to `local.<executable>`, set to something relevant.";
+                        };
+
+                        version = mkOption {
+                          type = lib.types.nullOr lib.types.str;
+                          default = null;
+                          description = "`CFBundleVersion` and `CFBundleShortVersionString`. Defaults to the crate version.";
+                        };
+
+                        minimumSystemVersion = mkOption {
+                          type = lib.types.str;
+                          default = "11.0";
+                          description = "`LSMinimumSystemVersion`.";
+                        };
+
+                        icon = mkOption {
+                          type = lib.types.nullOr lib.types.path;
+                          default = null;
+                          description = ''
+                            App icon. `.icns` files are copied as-is, anything else is assumed to be a png file for now and converted with `png2icns` from `libicns`. That tool only accepts squares of the sizes the icns format knows about: 16, 32, 48, 128, 256, 512 or 1024 pixels. So... don't send non square png's to this.
+                          '';
+                        };
+
+                        resources = mkOption {
+                          type = lib.types.nullOr lib.types.path;
+                          default = null;
+                          description = ''
+                            Directory contents from here are copied into the final app derivation's `Contents/Resources`.
+                          '';
+                        };
+
+                        plist = mkOption {
+                          type = lib.types.attrs;
+                          default = { };
+                          description = "Extra `Info.plist` keys merged over the defaults, so you can override any of them if you want.";
+                        };
+
+                        sign = mkOption {
+                          type = lib.types.bool;
+                          default = true;
+                          description = "Ad-hoc sign the final bundle with `rcodesign`. Apple silicon refuses to run unsigned code, so turn this off to sign the bundle yourself later if you want to use apple signing.";
+                        };
+                      };
+
                       meta = mkOption {
                         type = lib.types.attrs;
                         default = { };
@@ -773,8 +841,97 @@ in
                 ''
               );
 
+          # Wrap an already built binary variant to
+          # `$out/Applications/NAME.app`. `rcodesign` then signs it and
+          # `libicns` is used to turn a png into the icns fle macOS wants for
+          # the app icon.
+          mkMacosAppOutput =
+            {
+              pkgs,
+              lib,
+              appCfg,
+              appPackage,
+              binName,
+              crateVersion,
+              pname,
+              variantName,
+            }:
+            let
+              exe = if appCfg.executable != null then appCfg.executable else binName;
+              bundleName = if appCfg.name != null then appCfg.name else exe;
+              version = if appCfg.version != null then appCfg.version else crateVersion;
+              hasIcon = appCfg.icon != null;
+              iconIsIcns = hasIcon && lib.hasSuffix ".icns" (toString appCfg.icon);
+              bundleDir = "$out/Applications/${bundleName}.app";
+
+              infoPlist = pkgs.writeText "${pname}-Info.plist" (
+                lib.generators.toPlist { escape = true; } (
+                  {
+                    CFBundleName = bundleName;
+                    CFBundleDisplayName = bundleName;
+                    CFBundleExecutable = exe;
+                    CFBundleIdentifier = if appCfg.identifier != null then appCfg.identifier else "local.${exe}";
+                    CFBundlePackageType = "APPL";
+                    CFBundleInfoDictionaryVersion = "6.0";
+                    CFBundleShortVersionString = version;
+                    CFBundleVersion = version;
+                    LSMinimumSystemVersion = appCfg.minimumSystemVersion;
+                    NSHighResolutionCapable = true;
+                  }
+                  // lib.optionalAttrs hasIcon { CFBundleIconFile = "AppIcon"; }
+                  // appCfg.plist
+                )
+              );
+            in
+            if !pkgs.stdenv.hostPlatform.isDarwin then
+              throw "flakelight-rust: `binaries.*.variants.${variantName}.macosApp` bundles can only be built on darwin."
+            else
+              pkgs.runCommand "${pname}-${version}"
+                {
+                  nativeBuildInputs = [
+                    pkgs.libicns
+                    pkgs.rcodesign
+                  ];
+                  meta = (appPackage.meta or { }) // {
+                    mainProgram = exe;
+                  };
+                }
+                ''
+                  mkdir -p "${bundleDir}/Contents/MacOS" "${bundleDir}/Contents/Resources" $out/bin
+
+                  # Keep all mode bits on the file copies, `--no-preserve=mode`
+                  # would drop the exec bit. Store files are read only so chmod
+                  # them later.
+                  cp --preserve=mode ${appPackage}/bin/* "${bundleDir}/Contents/MacOS/"
+                  if [ ! -x "${bundleDir}/Contents/MacOS/${exe}" ]; then
+                    printf '%s\n' "flakelight-rust: no executable '${exe}' in ${appPackage}/bin to launch from the app bundle, set macosApp.executable." >&2
+                    exit 1
+                  fi
+
+                  cp ${infoPlist} "${bundleDir}/Contents/Info.plist"
+                  ${lib.optionalString iconIsIcns ''
+                    cp ${appCfg.icon} "${bundleDir}/Contents/Resources/AppIcon.icns"
+                  ''}${
+                    lib.optionalString (hasIcon && !iconIsIcns) ''
+                      png2icns "${bundleDir}/Contents/Resources/AppIcon.icns" ${appCfg.icon}
+                    ''
+                  }${
+                    lib.optionalString (appCfg.resources != null) ''
+                      cp --recursive --preserve=mode ${appCfg.resources}/. "${bundleDir}/Contents/Resources/"
+                    ''
+                  }
+                  chmod -R u+w "${bundleDir}"
+
+                  ${lib.optionalString appCfg.sign ''
+                    rcodesign sign "${bundleDir}"
+                  ''}
+
+                  # So `nix run` and anything on PATH still gets the binary.
+                  ln -s "../Applications/${bundleName}.app/Contents/MacOS/${exe}" "$out/bin/${exe}"
+                '';
+
           mkVariantPackage =
-            name: binCfg: variantName: variantCfg:
+            name: binCfg: variantName: variantCfg: asApp:
             {
               pkgs,
               craneLib,
@@ -1038,18 +1195,48 @@ in
                   }
                 else
                   built;
-            in
-            postProcessFn (injected // { package = withWasm; });
 
+              variantPackage = postProcessFn (injected // { package = withWasm; });
+            in
+            if !asApp then
+              variantPackage
+            else if variantCfg.wasm.enable then
+              throw "flakelight-rust: `binaries.${name}.variants.${variantName}` can't enable both `wasm` and `macosApp`."
+            else
+              # Bundle of the variant binary itsef, so `postProcess` is already
+              # applied and is not run a second time on the bundle as it would
+              # just waste time.
+              mkMacosAppOutput {
+                inherit
+                  pkgs
+                  lib
+                  variantName
+                  ;
+                pname = "${pname}-app";
+                appCfg = variantCfg.macosApp;
+                appPackage = variantPackage;
+                binName = name;
+                crateVersion = mkCrateVersion binCfg;
+              };
+
+          # Each variant is a package, `macosApp.enable` adds a second `-app`
+          # derivation that bundles that variants binary. Like `portable` that
+          # is a nop where it doesn't apply, no bundle outside of darwin.
           binaryOutputs = lib.concatMapAttrs (
             name: binCfg:
             lib.concatMapAttrs (
               variantName: variantCfg:
-              lib.optionalAttrs (variantCfg.systems == null || lib.elem system variantCfg.systems) {
-                ${if variantName == "default" then name else "${name}-${variantName}"} =
-                  mkVariantPackage name binCfg variantName
-                    variantCfg;
-              }
+              let
+                outName = if variantName == "default" then name else "${name}-${variantName}";
+              in
+              lib.optionalAttrs (variantCfg.systems == null || lib.elem system variantCfg.systems) (
+                {
+                  ${outName} = mkVariantPackage name binCfg variantName variantCfg false;
+                }
+                // lib.optionalAttrs (variantCfg.macosApp.enable && lib.hasSuffix "-darwin" system) {
+                  "${outName}-app" = mkVariantPackage name binCfg variantName variantCfg true;
+                }
+              )
             ) binCfg.variants
           ) config.binaries;
         in

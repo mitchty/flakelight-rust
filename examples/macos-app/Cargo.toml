@@ -1,0 +1,9 @@
+[package]
+name = "appdemo"
+version = "0.1.0"
+edition = "2024"
+license = "BlueOak-1.0.0"
+
+[[bin]]
+name = "appdemo"
+path = "src/main.rs"
